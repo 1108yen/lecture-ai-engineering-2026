@@ -87,18 +87,43 @@ REPORT RequestId: fb8f84f8-36e3-448c-b686-760cb08ca171  Duration: 2621.51 ms    
 
 ### 発展1 の記録
 
-<!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
-
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：Google Gemini API（`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`）、モデル `gemini-3.5-flash-lite`
 - API の仕様（認証・リクエストとレスポンスの形）：
-- API キーの渡し方：
+  - 認証：HTTP ヘッダー `x-goog-api-key` に API キーを指定
+  - リクエスト：`contents` 配列に `role`（`user` / `model`）と `parts: [{"text": ...}]` を渡し、`generationConfig` で `maxOutputTokens`・`temperature`・`topP` を指定
+  - レスポンス：`candidates[0].content.parts[0].text` から生成テキストを取得し、`usageMetadata` でトークン数を取得
+- API キーの渡し方：AWS Secrets Manager にシークレット（`aie-day7/gemini-api-key`）として保存し、Lambda 実行ロールに `secretsmanager:GetSecretValue` 権限を付与して実行時に読み出し（コードや Git には含めない）
 - 観測した失敗と、その原因・修正の根拠：
+  - 失敗：初回送信時、「桃から生まれた桃太郎が、犬・」で出力が途中切れした
+  - 原因・修正の根拠：Gemini API の `maxOutputTokens` には内部推論（Thinking）のトークンも含まれるため、Bedrock と同じ `512` の設定では本文の出力途中で上限に達していた。`maxOutputTokens` を `2048` に引き上げることで全文が出力されるようになった
 - 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - `Using Gemini model: gemini-3.5-flash-lite`
+  - `Gemini usageMetadata: {"promptTokenCount": 28, "candidatesTokenCount": 63, "totalTokenCount": 91, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 28}], "serviceTier": "standard"}`
+  - 画面上で「桃太郎の話を3行で教えて」に対して3行の完結した応答が表示された
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`Apply complete! Resources: 0 added, 2 changed, 0 destroyed.`（`model_id = "us.amazon.nova-lite-v1:0"` に復帰）
 
 ### 発展2 の記録
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
+
+- 2-1 判断の基準（Green を出す前に決めたもの）：
+  - エラーが 0 件であること
+  - 応答時間（コールドスタートを除く Duration）が Blue の 2 倍を超えないこと
+  - 回答が質問に沿っており、途中で切れていないこと
+  - Green の呼び出し回数が 3 件未満の場合は、追加で 30 回呼び出して判断すること
+- 2-1 各段階の plan の最後の行：
+  - エイリアス経由の構成へ変更（初回バージョン 1 発行）：`Plan: 3 to add, 3 to change, 2 to destroy.`
+  - Green（バージョン 2：`us.amazon.nova-micro-v1:0`）発行と 10% カナリア設定：`Plan: 0 to add, 2 to change, 0 to destroy.`
+  - 全体（100%）をバージョン 2 へ切り替え：`Plan: 0 to add, 1 to change, 0 to destroy.`
+  - バージョン 1 へ切り戻し：`Plan: 0 to add, 1 to change, 0 to destroy.`
+- 2-1 振り分けの回数（1 と 2 のそれぞれの件数）と、版ごとの結果の比較：
+  - 振り分け回数：合計 60 回呼び出し、バージョン 1（Blue）が 59 回、バージョン 2（Green）が 1 回
+  - 比較：バージョン 1（`us.amazon.nova-lite-v1:0`）はエラー 0 件・Duration 545〜1047ms（コールドスタート除く）、バージョン 2（`us.amazon.nova-micro-v1:0`）はエラー 0 件・Duration 2740.72ms（初回コールドスタート Init Duration 349.93ms を含む）・`stopReason: end_turn` で正常応答
+- 2-1 切り戻しにかかった時間と、コードを再デプロイする方法との違い：
+  - 所要時間：`real 0m27.701s`（`terraform plan` + `apply` 合計。AWS 側のエイリアス変更自体は 1 秒）
+  - 違い：コードやモデル設定を書き換えて再デプロイすると、新しい ZIP 作成・アップロード・関数更新・新しいバージョン発行が必要で時間もかかり、変更時の設定ミスや再起動リスクがある。エイリアスの `function_version` を戻す方法は、すでに固定保存されているバージョン `1` に向き先を付け替えるだけなので 1 秒程度で確実に元の状態へ戻せる。
+
+
 
 - 2-1 判断の基準（Green を出す前に決めたもの）：
 - 2-1 Green の変更：
@@ -107,17 +132,35 @@ REPORT RequestId: fb8f84f8-36e3-448c-b686-760cb08ca171  Duration: 2621.51 ms    
 - 2-1 切り替えたか、切り戻したか、その理由：
 - 2-1 切り戻しにかかった時間：
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias` で Terraform を通さず直接バージョンを切り替えた直後の `terraform plan` では、`Plan: 0 to add, 1 to change, 0 to destroy.`（AWS 上の実物を設計図の `stable_version` に戻そうとする差分）が表示された。
+  - そのあと `terraform.tfvars` の `stable_version` を実物と同じ `"2"` に書き換えて `terraform apply` を実行し、Terraform の定義を実物（AWS 側の状態）にそろえた。
+
+
 - 2-2 使った AI と、指示（貼り付け）：
+  - 使った AI：GitHub Copilot Chat（VS Code 上のエージェント機能 / モデル：Copilot Fusion / gpt-6-luna）
+  - 指示内容（要旨）：`simplechat/terraform` ディレクトリで、Lambda のエイリアス `live` を使ったカナリアリリースと切り戻しの手順を実施すること。現在の `stable_version = "2"`（`us.amazon.nova-micro-v1:0`）を維持したまま、`us.amazon.nova-lite-v1:0` に変更する Green（バージョン 3）を重み `0.1` でデプロイし、各ゲート（`plan` 確認・30回呼び出し＋CloudWatch Logs 比較・切り替えまたは切り戻し `plan` 確認）ごとに必ず出力を共有して人間の承認を得てから実行するよう指示した。
 - 2-2 ① デプロイの報告と、自分の判断：
+  - AI からの報告：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0`、`canary_weight` を `0.1` に更新した上で `terraform plan` を実行し、`Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda 関数の更新による新バージョン v3 発行と、`live` エイリアスへの 10% ルーティング設定のみ。想定外の削除・置換なし）であることを報告。
+  - 自分の判断：変更対象が Lambda 関数とエイリアスの2件のみで削除・置換がなく、実行先アカウントとリージョンも意図通りであることを確認したため、`terraform apply` の実行を承認した（承認後に `Apply complete! Resources: 0 added, 2 changed, 0 destroyed.` で適用完了）。
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - AI からの報告：`simplechat-chat:live` を 30 回呼び出した結果、すべて `ExecutedVersion=v2`（v2 が 30 回、v3 が 0 回、すべて `status=200`・`success=true`・終端マーカーあり）となった。CloudWatch Logs でも Nova Micro（v2）のみ 30 件が記録され（コールドスタートを除くウォーム実行 29 件の平均 Duration は 832.41 ms、エラー 0 件）、Green（v3）への振り分けが 1 回も発生せず性能基準を判定できないため、推奨アクションとして「v2 へ切り戻す」を提示した。
+  - 自分の判断：30 回試行では確率上 v3 の実測データが 0 件であり、新モデルの性能やエラー有無を客観的に評価できない状態のまま本番トラフィックを流し続けるべきではないと判断し、AI の提案通り「v2 へ切り戻す（推奨）」を承認した。
 - 2-2 ③ 切り替えの報告と、自分の判断：
+  - AI からの報告：全体切り替え（v3 への昇格）は行わず、v2 への切り戻しを実施。`terraform.tfvars` を元の設定（`model_id = "us.amazon.nova-micro-v1:0"`、`canary_weight = 0`）に戻した切り戻し `plan` で `Plan: 0 to add, 2 to change, 0 to destroy.` を確認後、`apply` を実行した。最終確認として `live` エイリアスが `FunctionVersion: "2"`・`RoutingConfig: null` に戻ったこと、および 1 回のスモークテスト（`status=200`、`success=true`、終端マーカーあり）が成功したことを報告。
+  - 自分の判断：切り戻し `plan` に想定外の削除がなく、`live` エイリアスのルーティング設定が解除されて安定版 v2 に完全に戻っていること、および動作確認と一時ファイル削除まで安全に完了していることを確認し、一連の作業を完了と判断した。
 - 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - AI の誤り・つまずき：
+    1. 初回の `aws sts get-caller-identity` 実行時、AI が起動したサブシェルにターミナルの環境変数が引き継がれず `NoCredentials` エラーで停止した（`~/.aws/credentials` に認証情報を保存して解決）。
+    2. 切り戻し後のスモークテスト結果を表示する `jq` ワンライナーでクォートのエスケープ構文エラーを1回起こしたが、保存済みの応答ファイルを再解析して自己修正した。
+    3. ルール違反（承認前の勝手な `apply` や削除など）はなく、すべてのゲートとコマンド実行前に必ず確認を求めて停止した。
+  - 2-1（手動）との違い：2-1 ではコマンド入力・`plan` の差分確認・30 回リクエスト集計・ログ確認・切り戻しをすべて自分で打ち込んで実行したが、2-2 では手順の組み立てや集計スクリプト作成・実行を AI が代行し、人間は「変更計画の差分」「観測データに基づく切り替え／切り戻しの意思決定」「各ゲートの承認」に集中できた。一方で、実行環境の認証引き継ぎやコマンドの細かい構文エラーなど、環境依存のトラブルには人間の補助や確認が依然として必要だった。
+
 
 ## 片付け
 
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：後で行う（予定の時期：2026年12月上旬）
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：片付け済み
+- `terraform destroy` の最後の行：Destroy complete! Resources: 37 destroyed.
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：バケット simplechat-tfstate-<ACCOUNT_ID>-us-east-1 を削除しました。
